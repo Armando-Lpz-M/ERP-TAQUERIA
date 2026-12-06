@@ -56,11 +56,20 @@ class Orden(models.Model):
 
 
 class ItemOrden(models.Model):
+    # Cada producto avanza por su cuenta en cocina: así una mesa puede pedir otra ronda
+    # sin que lo ya servido vuelva a aparecer como pendiente
+    ESTADO_CHOICES = [
+        ("nuevo", _("Nuevo")),
+        ("en_preparacion", _("En preparación")),
+        ("listo", _("Listo")),
+    ]
+
     orden = models.ForeignKey(Orden, on_delete=models.CASCADE, related_name="items")
     producto = models.ForeignKey(Producto, on_delete=models.CASCADE)
     cantidad = models.PositiveIntegerField(default=1)
     precio_unitario = models.DecimalField(max_digits=8, decimal_places=2)
     notas = models.TextField(blank=True)
+    estado = models.CharField(max_length=20, choices=ESTADO_CHOICES, default="nuevo")
 
     class Meta:
         verbose_name = _("Item de orden")

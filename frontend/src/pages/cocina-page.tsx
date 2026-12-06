@@ -4,7 +4,7 @@ import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardFooter, CardHeader } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
-import { useAvanzarPedido, usePendientesCocina, type OrdenCocina } from '@/features/cocina/api'
+import { useAvanzarPedido, usePendientesCocina, type EstadoCocina, type OrdenCocina } from '@/features/cocina/api'
 import { useNow } from '@/hooks/use-now'
 import { tiempoTranscurrido } from '@/lib/format'
 import { cn } from '@/lib/utils'
@@ -16,8 +16,15 @@ const URGENTE_MIN = 25
 function PedidoCard({ orden, ahora }: { orden: OrdenCocina; ahora: number }) {
   const avanzar = useAvanzarPedido()
   const minutos = (ahora - new Date(orden.creada).getTime()) / 60_000
-  const nueva = orden.estado === 'abierta'
-  const siguiente = nueva ? 'en_proceso' : 'lista'
+  const nuevos = orden.items.filter((i) => i.estado === 'nuevo').length
+  const preparando = orden.items.filter((i) => i.estado === 'en_preparacion').length
+  const listos = orden.items.length - nuevos - preparando
+  // La mesa ya tenía productos y pidió otra ronda: solo lo nuevo importa
+  const otraRonda = nuevos > 0 && (preparando > 0 || listos > 0)
+
+  function mutar(estado: EstadoCocina, mensaje: string) {
+    avanzar.mutate({ id: orden.id, estado }, { onSuccess: () => toast.success(mensaje), onError: (err) => toast.error(err.message) })
+  }
 
   return (
     <Card
@@ -29,7 +36,14 @@ function PedidoCard({ orden, ahora }: { orden: OrdenCocina; ahora: number }) {
       <CardHeader className="flex flex-row items-start justify-between gap-2">
         <div className="min-w-0">
           <h3 className="truncate font-display text-3xl tracking-wide">{orden.referencia}</h3>
-          <p className="text-sm text-muted-foreground">#{orden.id}</p>
+          <p className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+            #{orden.id}
+            {otraRonda && (
+              <span className="rounded-full bg-primary/15 px-2 py-0.5 text-xs font-semibold text-primary">
+                +{nuevos} nuevo{nuevos === 1 ? '' : 's'}
+              </span>
+            )}
+          </p>
         </div>
         <span
           className={cn(
@@ -49,36 +63,49 @@ function PedidoCard({ orden, ahora }: { orden: OrdenCocina; ahora: number }) {
           <p className="text-muted-foreground italic">Sin productos todavía</p>
         ) : (
           <ul className="flex flex-col gap-2">
-            {orden.items.map((item, i) => (
-              <li key={i} className="text-lg leading-snug">
-                <span className="mr-2 font-display text-2xl text-primary tabular-nums">{item.cantidad}×</span>
-                <span className="font-medium">{item.producto}</span>
-                {item.notas && (
-                  <p className="mt-0.5 rounded-md bg-warning/10 px-2 py-1 text-base text-warning">⚠ {item.notas}</p>
-                )}
-              </li>
-            ))}
+            {orden.items.map((item, i) => {
+              const listo = item.estado === 'listo'
+              return (
+                <li key={i} className={cn('text-lg leading-snug', listo && 'text-muted-foreground line-through decoration-muted-foreground/50')}>
+                  <span className={cn('mr-2 font-display text-2xl tabular-nums', !listo && 'text-primary')}>{item.cantidad}×</span>
+                  <span className="font-medium">{item.producto}</span>
+                  {item.estado === 'nuevo' && otraRonda && (
+                    <span className="ml-2 rounded bg-primary px-1.5 py-0.5 align-middle text-xs font-semibold tracking-wide text-primary-foreground uppercase">
+                      Nuevo
+                    </span>
+                  )}
+                  {item.notas && !listo && (
+                    <p className="mt-0.5 rounded-md bg-warning/10 px-2 py-1 text-base text-warning">⚠ {item.notas}</p>
+                  )}
+                </li>
+              )
+            })}
           </ul>
         )}
       </CardContent>
-      <CardFooter>
-        <Button
-          size="lg"
-          className={cn('h-14 w-full text-base', !nueva && 'bg-success text-success-foreground hover:bg-success/90')}
-          disabled={avanzar.isPending || orden.items.length === 0}
-          onClick={() =>
-            avanzar.mutate(
-              { id: orden.id, estado: siguiente },
-              {
-                onSuccess: () => toast.success(nueva ? `${orden.referencia}: en preparación` : `${orden.referencia}: ¡lista!`),
-                onError: (err) => toast.error(err.message),
-              },
-            )
-          }
-        >
-          {avanzar.isPending ? <LoaderCircle className="animate-spin" /> : nueva ? <Flame /> : <CheckCheck />}
-          {nueva ? 'Empezar a preparar' : 'Marcar como lista'}
-        </Button>
+      <CardFooter className="flex flex-col gap-2">
+        {nuevos > 0 && (
+          <Button
+            size="lg"
+            className="h-14 w-full text-base"
+            disabled={avanzar.isPending}
+            onClick={() => mutar('en_proceso', `${orden.referencia}: en preparación`)}
+          >
+            {avanzar.isPending ? <LoaderCircle className="animate-spin" /> : <Flame />}
+            {otraRonda ? `Preparar ${nuevos} nuevo${nuevos === 1 ? '' : 's'}` : 'Empezar a preparar'}
+          </Button>
+        )}
+        {preparando > 0 && (
+          <Button
+            size="lg"
+            className="h-14 w-full bg-success text-base text-success-foreground hover:bg-success/90"
+            disabled={avanzar.isPending}
+            onClick={() => mutar('lista', `${orden.referencia}: ¡lista!`)}
+          >
+            {avanzar.isPending ? <LoaderCircle className="animate-spin" /> : <CheckCheck />}
+            {nuevos > 0 ? `Listos los ${preparando} en preparación` : 'Marcar como lista'}
+          </Button>
+        )}
       </CardFooter>
     </Card>
   )

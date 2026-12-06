@@ -1,5 +1,6 @@
 from django.core.exceptions import ObjectDoesNotExist
 from django.db import transaction
+from django.db.models import OuterRef, Subquery
 from django.http import Http404
 from django.utils import timezone
 from rest_framework import filters, mixins, status, viewsets
@@ -31,7 +32,12 @@ from .serializers import (
 
 
 class MesaViewSet(AuditedViewSetMixin, viewsets.ModelViewSet):
-    queryset = Mesa.objects.filter(activa=True)
+    # Cada mesa dice qué orden sin cobrar la ocupa, para que el frontend no deje abrir otra
+    queryset = Mesa.objects.filter(activa=True).annotate(
+        orden_activa=Subquery(
+            Orden.objects.filter(mesa=OuterRef('pk'), estado__in=services.ESTADOS_EDITABLES).order_by('creada').values('pk')[:1]
+        )
+    )
     serializer_class = MesaSerializer
 
     def get_permissions(self):
@@ -117,8 +123,8 @@ class OrdenViewSet(AuditedViewSetMixin, viewsets.ModelViewSet):
 
     def perform_update(self, serializer):
         if rol_usuario(self.request.user) == 'mesero':
-            if serializer.instance.estado != 'abierta':
-                raise PermissionDenied('Solo puedes editar pedidos propios que sigan abiertos.')
+            if serializer.instance.estado not in services.ESTADOS_EDITABLES:
+                raise PermissionDenied('La orden ya está cerrada.')
             forbidden_fields = set(serializer.validated_data) - {'mesa', 'cliente', 'notas'}
             if forbidden_fields:
                 raise PermissionDenied('Solo puedes actualizar mesa, cliente y notas del pedido.')
@@ -166,8 +172,10 @@ class OrdenViewSet(AuditedViewSetMixin, viewsets.ModelViewSet):
     def pendientes_cocina(self, request):
         if rol_usuario(request.user) not in {'admin', 'cocina'}:
             raise PermissionDenied()
+        # Solo órdenes con algo por preparar; una orden lista reaparece cuando la mesa pide otra ronda
         orders = (
-            Orden.objects.filter(estado__in=('abierta', 'en_proceso'))
+            Orden.objects.filter(estado__in=('abierta', 'en_proceso'), items__estado__in=services.ITEMS_PENDIENTES)
+            .distinct()
             .select_related('mesa')
             .prefetch_related('items__producto')
             .order_by('creada')
@@ -196,10 +204,8 @@ class OrdenViewSet(AuditedViewSetMixin, viewsets.ModelViewSet):
         role = rol_usuario(request.user)
         if order.estado in {'pagada', 'cancelada'}:
             raise ValidationError('El pedido ya está cerrado.')
-        if role == 'mesero' and order.estado == 'en_proceso':
-            raise PermissionDenied('Un pedido en preparación solo puede cancelarlo un cajero o el dueño.')
-        if role == 'mesero' and order.estado != 'abierta':
-            raise PermissionDenied('Solo puedes cancelar pedidos propios que sigan abiertos.')
+        if role == 'mesero' and (order.estado != 'abierta' or order.items.exclude(estado='nuevo').exists()):
+            raise PermissionDenied('Cocina ya empezó a preparar; solo caja o el dueño pueden cancelar este pedido.')
         previous_state = order.estado
         order.estado = 'cancelada'
         order.save(update_fields=['estado', 'actualizada'])
@@ -214,28 +220,10 @@ class OrdenViewSet(AuditedViewSetMixin, viewsets.ModelViewSet):
 
     @action(detail=True, methods=['post'], url_path='cambiar-estado')
     def cambiar_estado(self, request, pk=None):
+        """Cocina avanza los productos pendientes (en_proceso = tomar nuevos, lista = terminar los que prepara)."""
         order = self.get_object()
-        new_state = request.data.get('estado')
-        valid_states = {'abierta', 'en_proceso', 'lista'}
-        if new_state not in valid_states:
-            raise ValidationError({'estado': 'Estado no válido para el flujo de cocina.'})
-        old_state = order.estado
-        is_owner = rol_usuario(request.user) == 'admin'
-        allowed_transitions = {
-            'abierta': {'en_proceso'},
-            'en_proceso': {'lista'},
-        }
-        owner_transitions = {
-            'abierta': {'en_proceso'},
-            'en_proceso': {'abierta', 'lista'},
-            'lista': {'en_proceso'},
-        }
-        permitted_transitions = owner_transitions if is_owner else allowed_transitions
-        if new_state not in permitted_transitions.get(old_state, set()):
-            raise PermissionDenied('Cocina solo puede avanzar de abierta a en_proceso y de en_proceso a lista.')
+        old_state, new_state = services.avanzar_cocina(order, rol_usuario(request.user) == 'admin', request.data.get('estado'))
         if old_state != new_state:
-            order.estado = new_state
-            order.save(update_fields=['estado', 'actualizada'])
             registrar_evento(
                 usuario=request.user,
                 accion='cambio_estado_pedido',
@@ -243,6 +231,7 @@ class OrdenViewSet(AuditedViewSetMixin, viewsets.ModelViewSet):
                 detalle={'anterior': old_state, 'nuevo': new_state},
                 request=request,
             )
+        order = Orden.objects.select_related('mesa').prefetch_related('items__producto').get(pk=order.pk)
         return Response(CocinaOrdenSerializer(order).data)
 
 

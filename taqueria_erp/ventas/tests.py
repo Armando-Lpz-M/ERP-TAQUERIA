@@ -66,6 +66,26 @@ class FlujoOrdenesTests(TestCase):
         self.assertEqual(res.status_code, 201)
         self.assertEqual(res.data['referencia'], 'Mesa 4')
 
+    def test_una_mesa_sin_cobrar_no_acepta_otra_orden(self):
+        self.como('caja')
+        primera = self.api.post('/api/ventas/ordenes/', {'mesa': self.mesa.pk}, format='json').data['id']
+        res = self.api.post('/api/ventas/ordenes/', {'mesa': self.mesa.pk}, format='json')
+        self.assertEqual(res.status_code, 400)
+        self.assertEqual(res.data['mesa'][0], f'La mesa 4 ya tiene la orden #{primera} sin cobrar.')
+        # La lista de mesas dice qué orden la ocupa
+        self.assertEqual(self.api.get('/api/ventas/mesas/').data[0]['orden_activa'], primera)
+        # Tampoco se puede mover otra orden a esa mesa, ni aunque esté en cocina
+        otra = self.crear_orden(cliente='Luis').data['id']
+        Orden.objects.filter(pk=primera).update(estado='en_proceso')
+        self.como('jefe')
+        self.assertEqual(self.api.patch(f'/api/ventas/ordenes/{otra}/', {'mesa': self.mesa.pk}, format='json').status_code, 400)
+        # Editar la propia orden de la mesa sí se permite
+        self.assertEqual(self.api.patch(f'/api/ventas/ordenes/{primera}/', {'mesa': self.mesa.pk, 'notas': 'x'}, format='json').status_code, 200)
+        # Al cancelar (o cobrar) se libera
+        Orden.objects.filter(pk=primera).update(estado='cancelada')
+        self.assertIsNone(self.api.get('/api/ventas/mesas/').data[0]['orden_activa'])
+        self.assertEqual(self.api.post('/api/ventas/ordenes/', {'mesa': self.mesa.pk}, format='json').status_code, 201)
+
     def test_no_se_puede_pedir_un_producto_no_disponible(self):
         self.como('caja')
         res = self.crear_orden(items=[{'producto_id': self.agotado.pk, 'cantidad': 1}])
@@ -108,24 +128,92 @@ class FlujoOrdenesTests(TestCase):
         self.assertEqual(res.status_code, 400)
         self.assertEqual(ItemOrden.objects.filter(orden_id=a['id']).count(), 1)
 
-    def test_mesero_solo_modifica_sus_ordenes_abiertas(self):
+    def test_mesero_solo_toca_sus_ordenes_y_lo_que_cocina_no_ha_tomado(self):
         self.como('mesero2')
         ajena = self.crear_orden().data['id']
         self.como('mesero')
         res = self.api.post(f'/api/ventas/ordenes/{ajena}/items/', {'producto_id': self.pastor.pk}, format='json')
         self.assertEqual(res.status_code, 403)
 
-        propia = self.crear_orden().data['id']
-        Orden.objects.filter(pk=propia).update(estado='en_proceso')
-        res = self.api.post(f'/api/ventas/ordenes/{propia}/items/', {'producto_id': self.pastor.pk}, format='json')
-        self.assertEqual(res.status_code, 403)
+        # Con la orden ya en cocina, el mesero sigue pudiendo pedir más para la mesa
+        propia = self.crear_orden(items=[{'producto_id': self.pastor.pk}]).data
+        en_cocina = propia['items'][0]['id']
+        ItemOrden.objects.filter(pk=en_cocina).update(estado='en_preparacion')
+        Orden.objects.filter(pk=propia['id']).update(estado='en_proceso')
+        res = self.api.post(f"/api/ventas/ordenes/{propia['id']}/items/", {'producto_id': self.bistec.pk}, format='json')
+        self.assertEqual(res.status_code, 200, res.data)
+        nuevo = next(i for i in res.data['items'] if i['producto_nombre'] == 'Taco de bistec')
+        self.assertEqual(nuevo['estado'], 'nuevo')
+        # Lo nuevo sí lo puede corregir; lo que ya está en el comal, no
+        self.assertEqual(self.api.patch(f"/api/ventas/ordenes/{propia['id']}/items/{nuevo['id']}/", {'cantidad': 2}, format='json').status_code, 200)
+        self.assertEqual(self.api.patch(f"/api/ventas/ordenes/{propia['id']}/items/{en_cocina}/", {'cantidad': 2}, format='json').status_code, 403)
+        self.assertEqual(self.api.delete(f"/api/ventas/ordenes/{propia['id']}/items/{en_cocina}/").status_code, 403)
+        # Caja sí puede
+        self.como('caja')
+        self.assertEqual(self.api.delete(f"/api/ventas/ordenes/{propia['id']}/items/{en_cocina}/").status_code, 200)
 
-    def test_agregar_a_orden_lista_la_regresa_a_cocina(self):
+    def test_otra_ronda_en_la_misma_mesa(self):
+        """La orden es la cuenta de la mesa: cada ronda son productos nuevos; cocina solo ve lo pendiente."""
+        self.como('mesero')
+        orden_id = self.crear_orden(mesa=self.mesa.pk, cliente='', items=[{'producto_id': self.pastor.pk, 'cantidad': 4}]).data['id']
+        url = f'/api/ventas/ordenes/{orden_id}'
+
+        # Cocina prepara y termina la primera ronda
+        self.como('cocina')
+        self.assertEqual(self.api.post(f'{url}/cambiar-estado/', {'estado': 'en_proceso'}, format='json').data['estado'], 'en_proceso')
+        self.assertEqual(self.api.post(f'{url}/cambiar-estado/', {'estado': 'lista'}, format='json').data['estado'], 'lista')
+        self.assertEqual(self.api.get('/api/ventas/ordenes/pendientes-cocina/').data, [])
+
+        # El cliente pide 2 tacos más: la orden vuelve a cocina, pero solo con lo nuevo marcado
+        self.como('mesero')
+        res = self.api.post(f'{url}/items/', {'producto_id': self.bistec.pk, 'cantidad': 2}, format='json')
+        self.assertEqual(res.data['estado'], 'abierta')
+        self.assertEqual({(i['producto_nombre'], i['estado']) for i in res.data['items']}, {('Taco al pastor', 'listo'), ('Taco de bistec', 'nuevo')})
+        # Ya se sirvió algo: el mesero no puede cancelar la cuenta completa
+        self.assertEqual(self.api.post(f'{url}/cancelar/').status_code, 403)
+
+        self.como('cocina')
+        pendientes = self.api.get('/api/ventas/ordenes/pendientes-cocina/').data
+        self.assertEqual([o['id'] for o in pendientes], [orden_id])
+        self.assertEqual([(i['producto'], i['estado']) for i in pendientes[0]['items']], [('Taco al pastor', 'listo'), ('Taco de bistec', 'nuevo')])
+        # "Preparar" solo toma lo nuevo; "lista" solo termina lo que está en preparación
+        res = self.api.post(f'{url}/cambiar-estado/', {'estado': 'en_proceso'}, format='json')
+        self.assertEqual([i['estado'] for i in res.data['items']], ['listo', 'en_preparacion'])
+        res = self.api.post(f'{url}/cambiar-estado/', {'estado': 'lista'}, format='json')
+        self.assertEqual(res.data['estado'], 'lista')
+        # Sin pendientes, la orden sale de la pantalla de cocina y no hay nada que avanzar
+        self.assertEqual(self.api.post(f'{url}/cambiar-estado/', {'estado': 'lista'}, format='json').status_code, 404)
+        self.como('jefe')
+        self.assertEqual(self.api.post(f'{url}/cambiar-estado/', {'estado': 'lista'}, format='json').status_code, 400)
+
+        # La cuenta se cobra completa: 4 pastor + 2 bistec
+        self.como('caja')
+        res = self.api.post(f'{url}/cerrar/', {'metodo_pago': 'tarjeta'}, format='json')
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(Decimal(res.data['total']), Decimal('112.00'))
+
+    def test_el_mismo_producto_no_se_junta_con_lo_ya_preparado(self):
+        self.como('caja')
+        orden = self.crear_orden(items=[{'producto_id': self.pastor.pk, 'cantidad': 2}]).data
+        ItemOrden.objects.filter(orden_id=orden['id']).update(estado='listo')
+        res = self.api.post(f"/api/ventas/ordenes/{orden['id']}/items/", {'producto_id': self.pastor.pk}, format='json')
+        self.assertEqual([(i['cantidad'], i['estado']) for i in res.data['items']], [(2, 'listo'), (1, 'nuevo')])
+        # Y un segundo taco nuevo sí se junta con el renglón nuevo
+        res = self.api.post(f"/api/ventas/ordenes/{orden['id']}/items/", {'producto_id': self.pastor.pk}, format='json')
+        self.assertEqual([(i['cantidad'], i['estado']) for i in res.data['items']], [(2, 'listo'), (2, 'nuevo')])
+
+    def test_el_dueno_puede_regresar_una_orden_lista_a_preparacion(self):
         self.como('caja')
         orden_id = self.crear_orden(items=[{'producto_id': self.pastor.pk}]).data['id']
+        self.como('cocina')
+        self.assertEqual(self.api.post(f'/api/ventas/ordenes/{orden_id}/cambiar-estado/', {'estado': 'abierta'}, format='json').status_code, 403)
+        ItemOrden.objects.filter(orden_id=orden_id).update(estado='listo')
         Orden.objects.filter(pk=orden_id).update(estado='lista')
-        res = self.api.post(f'/api/ventas/ordenes/{orden_id}/items/', {'producto_id': self.bistec.pk}, format='json')
+        self.como('jefe')
+        res = self.api.post(f'/api/ventas/ordenes/{orden_id}/cambiar-estado/', {'estado': 'en_proceso'}, format='json')
         self.assertEqual(res.data['estado'], 'en_proceso')
+        res = self.api.post(f'/api/ventas/ordenes/{orden_id}/cambiar-estado/', {'estado': 'abierta'}, format='json')
+        self.assertEqual((res.data['estado'], res.data['items'][0]['estado']), ('abierta', 'nuevo'))
 
     def test_cocina_no_puede_agregar_productos(self):
         self.como('caja')
@@ -215,7 +303,7 @@ class FlujoOrdenesTests(TestCase):
         self.assertEqual(res.status_code, 200)
         self.assertEqual([o['id'] for o in res.data], [primera, segunda])
         self.assertEqual(res.data[0]['referencia'], 'Primero')
-        self.assertEqual(res.data[0]['items'][0], {'producto': 'Taco al pastor', 'cantidad': 1, 'notas': 'con todo'})
+        self.assertEqual(res.data[0]['items'][0], {'producto': 'Taco al pastor', 'cantidad': 1, 'notas': 'con todo', 'estado': 'nuevo'})
         payload = str(res.data).lower()
         for prohibido in ('total', 'precio', 'subtotal', 'costo'):
             self.assertNotIn(prohibido, payload)

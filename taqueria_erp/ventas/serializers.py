@@ -6,15 +6,19 @@ from rest_framework import serializers
 from cocina.models import Producto
 from cocina.serializers import ProductoSerializer
 
+from . import services
 from .models import ItemOrden, Mesa, Orden, Ticket
 
 MAX_CANTIDAD = 999
 
 
 class MesaSerializer(serializers.ModelSerializer):
+    # Id de la orden sin cobrar que ocupa la mesa (lo anota el viewset); null si está libre
+    orden_activa = serializers.IntegerField(read_only=True, allow_null=True)
+
     class Meta:
         model = Mesa
-        fields = ("id", "numero", "capacidad", "activa")
+        fields = ("id", "numero", "capacidad", "activa", "orden_activa")
 
 
 class ItemOrdenSerializer(serializers.ModelSerializer):
@@ -30,9 +34,9 @@ class ItemOrdenSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = ItemOrden
-        fields = ("id", "producto", "producto_id", "producto_nombre", "cantidad", "precio_unitario", "subtotal", "notas")
-        # El precio siempre sale del producto, nunca del cliente
-        read_only_fields = ("precio_unitario",)
+        fields = ("id", "producto", "producto_id", "producto_nombre", "cantidad", "precio_unitario", "subtotal", "notas", "estado")
+        # El precio siempre sale del producto, nunca del cliente; el estado lo mueve cocina
+        read_only_fields = ("precio_unitario", "estado")
 
 
 class ItemOrdenUpdateSerializer(serializers.Serializer):
@@ -66,11 +70,17 @@ class OrdenSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError({"cliente": "Indica la mesa o el nombre del cliente."})
         if self.instance is not None and "items" in attrs:
             raise serializers.ValidationError({"items": "Usa /items/ para modificar los productos de la orden."})
+        if attrs.get("mesa") is not None:
+            services.validar_mesa_libre(attrs["mesa"], excluir=self.instance)
         return attrs
 
     @transaction.atomic
     def create(self, validated_data):
         items = validated_data.pop("items", [])
+        if validated_data.get("mesa") is not None:
+            # Bloquea la mesa para que dos meseros no le abran orden al mismo tiempo
+            mesa = Mesa.objects.select_for_update().get(pk=validated_data["mesa"].pk)
+            services.validar_mesa_libre(mesa)
         orden = Orden.objects.create(**validated_data)
         for item in items:
             ItemOrden.objects.create(orden=orden, precio_unitario=item["producto"].precio, **item)
@@ -82,7 +92,7 @@ class CocinaItemOrdenSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = ItemOrden
-        fields = ('producto', 'cantidad', 'notas')
+        fields = ('producto', 'cantidad', 'notas', 'estado')
 
 
 class CocinaOrdenSerializer(serializers.ModelSerializer):

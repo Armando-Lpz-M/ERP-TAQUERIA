@@ -41,10 +41,14 @@ const CERRADAS = new Set(['pagada', 'cancelada'])
 /** Reglas iguales a las del backend */
 function permisos(orden: Orden, rol: Rol | undefined) {
   const cerrada = CERRADAS.has(orden.estado)
+  const sinPreparar = orden.items.every((i) => i.estado === 'nuevo')
   return {
-    editar: !cerrada && (rol === 'admin' || rol === 'cajero' || (rol === 'mesero' && orden.estado === 'abierta')),
+    // La orden es la cuenta de la mesa: se le puede seguir agregando hasta cobrar
+    editar: !cerrada && (rol === 'admin' || rol === 'cajero' || rol === 'mesero'),
+    // El mesero solo corrige lo que cocina aún no ha tomado
+    editarItem: (item: ItemOrden) => rol !== 'mesero' || item.estado === 'nuevo',
     cobrar: !cerrada && (rol === 'admin' || rol === 'cajero') && orden.items.length > 0,
-    cancelar: !cerrada && (rol === 'admin' || rol === 'cajero' || (rol === 'mesero' && orden.estado === 'abierta')),
+    cancelar: !cerrada && (rol === 'admin' || rol === 'cajero' || (rol === 'mesero' && orden.estado === 'abierta' && sinPreparar)),
   }
 }
 
@@ -131,6 +135,7 @@ function OrdenDetalle({ orden }: { orden: Orden }) {
     <TicketPanel
       orden={orden}
       editable={puede.editar}
+      puedeEditarItem={puede.editarItem}
       ocupado={ocupado}
       onCantidad={(item, cantidad) => modificar.mutate({ itemId: item.id, cantidad }, { onError })}
       onQuitar={(item) => quitar.mutate(item.id, { onError })}
@@ -164,7 +169,7 @@ function OrdenDetalle({ orden }: { orden: Orden }) {
               ? 'Esta orden ya se cobró.'
               : orden.estado === 'cancelada'
                 ? 'Esta orden fue cancelada.'
-                : 'La orden ya está en cocina; solo caja puede modificarla.'}
+                : 'Solo caja y los meseros pueden modificar esta orden.'}
           </p>
         )}
 

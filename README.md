@@ -39,6 +39,8 @@ Un ERP desarrollado para resolver un problema real: la administración manual de
 ### 🧾 Órdenes, cobro y cocina
 - Órdenes por mesa o nombre de cliente, con notas por producto ("sin cebolla")
 - Menú por categorías con búsqueda; el precio siempre lo pone el servidor
+- La orden es la cuenta de la mesa: el mesero puede seguir agregando rondas hasta que se cobre, y una mesa con orden sin cobrar no acepta otra
+- Cada producto avanza por su cuenta en cocina (nuevo → en preparación → listo): una ronda nueva vuelve a cocina solo con lo nuevo marcado
 - Pantalla de cocina con pedidos nuevos y en preparación, tiempos de espera y avance de estado
 - Cobro con tres métodos de pago, montos rápidos y cálculo de cambio; no permite cobrar dos veces ni órdenes vacías
 - Los tickets no se editan: anular uno cancela su orden y queda en la auditoría

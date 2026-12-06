@@ -1,5 +1,7 @@
 export type EstadoOrden = 'abierta' | 'en_proceso' | 'lista' | 'pagada' | 'cancelada'
 export type MetodoPago = 'efectivo' | 'tarjeta' | 'transferencia'
+/** Avance de cada producto en cocina; así la mesa puede pedir otra ronda sin repetir lo ya servido */
+export type EstadoItem = 'nuevo' | 'en_preparacion' | 'listo'
 
 export interface ItemOrden {
   id: number
@@ -9,6 +11,13 @@ export interface ItemOrden {
   precio_unitario: string
   subtotal: string
   notas: string
+  estado: EstadoItem
+}
+
+export const ESTADO_ITEM_LABEL: Record<EstadoItem, string> = {
+  nuevo: 'Nuevo',
+  en_preparacion: 'En cocina',
+  listo: 'Listo',
 }
 
 export interface Orden {
@@ -54,6 +63,8 @@ export interface Mesa {
   numero: number
   capacidad: number
   activa: boolean
+  /** Orden sin cobrar que ocupa la mesa; null si está libre */
+  orden_activa: number | null
 }
 
 export const ESTADO_LABEL: Record<EstadoOrden, string> = {

@@ -249,9 +249,10 @@ class Command(BaseCommand):
 
     def crear_orden(self, dias, hora, mesero, estado='pagada', mesa=None, cliente=''):
         orden = Orden.objects.create(mesa=mesa, cliente=cliente, empleado=mesero, estado=estado)
+        estado_item = {'abierta': 'nuevo', 'en_proceso': 'en_preparacion'}.get(estado, 'listo')
         for producto in self.azar.sample(list(self.productos.values()), self.azar.randint(1, 4)):
             cantidad = self.azar.randint(1, 4) if producto.precio <= 25 else 1
-            ItemOrden.objects.create(orden=orden, producto=producto, cantidad=cantidad, notas=self.azar.choice(NOTAS))
+            ItemOrden.objects.create(orden=orden, producto=producto, cantidad=cantidad, notas=self.azar.choice(NOTAS), estado=estado_item)
         creada = self.fecha(dias, hora)
         Orden.objects.filter(pk=orden.pk).update(creada=creada, actualizada=creada + timedelta(minutes=self.azar.randint(10, 45)))
         return Orden.objects.get(pk=orden.pk)
@@ -285,7 +286,12 @@ class Command(BaseCommand):
         self.crear_orden(0, 14, meseros[0], estado='abierta', mesa=Mesa.objects.get(numero=3))
         self.crear_orden(0, 14, meseros[1], estado='abierta', cliente='Para llevar')
         self.crear_orden(0, 14, meseros[0], estado='en_proceso', mesa=Mesa.objects.get(numero=5))
-        self.crear_orden(0, 14, meseros[1], estado='lista', mesa=Mesa.objects.get(numero=1))
+        self.crear_orden(0, 13, meseros[1], estado='lista', mesa=Mesa.objects.get(numero=7))
+        # Mesa 1 ya comió y pide otra ronda: lo servido queda listo y lo nuevo vuelve a cocina
+        otra_ronda = self.crear_orden(0, 13, meseros[1], estado='lista', mesa=Mesa.objects.get(numero=1))
+        ItemOrden.objects.create(orden=otra_ronda, producto=self.productos['Taco al pastor'], cantidad=2, estado='nuevo')
+        ItemOrden.objects.create(orden=otra_ronda, producto=self.productos['Agua de horchata'], cantidad=1, estado='nuevo')
+        services.recalcular_estado(otra_ronda)
 
     def crear_ticket(self, orden):
         total = orden.total

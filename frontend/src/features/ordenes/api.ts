@@ -23,7 +23,7 @@ export function useMesas() {
   return useQuery({
     queryKey: ordenesKeys.mesas,
     queryFn: () => api<Mesa[]>('/ventas/mesas/'),
-    staleTime: 5 * 60_000,
+    staleTime: 15_000, // qué mesas están ocupadas cambia con cada orden
   })
 }
 
@@ -43,12 +43,13 @@ export function useOrden(id: number) {
   })
 }
 
-/** Guarda la orden que devuelve el servidor y refresca la lista de activas. */
+/** Guarda la orden que devuelve el servidor y refresca la lista de activas y las mesas ocupadas. */
 function useGuardarOrden() {
   const qc = useQueryClient()
   return (orden: Orden) => {
     qc.setQueryData(ordenesKeys.detalle(orden.id), orden)
     void qc.invalidateQueries({ queryKey: ordenesKeys.activas })
+    void qc.invalidateQueries({ queryKey: ordenesKeys.mesas })
   }
 }
 
@@ -107,6 +108,7 @@ export function useCobrarOrden(ordenId: number) {
     onSuccess: (ticket) => {
       qc.setQueryData(ordenesKeys.detalle(ordenId), ticket.orden)
       void qc.invalidateQueries({ queryKey: ordenesKeys.activas })
+      void qc.invalidateQueries({ queryKey: ordenesKeys.mesas })
     },
   })
 }

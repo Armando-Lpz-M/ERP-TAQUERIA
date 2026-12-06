@@ -1,14 +1,22 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 
+import type { EstadoItem } from '@/features/ordenes/types'
 import { api } from '@/lib/api'
 
 export type EstadoCocina = 'abierta' | 'en_proceso' | 'lista'
+
+export interface ItemCocina {
+  producto: string
+  cantidad: number
+  notas: string
+  estado: EstadoItem
+}
 
 export interface OrdenCocina {
   id: number
   referencia: string
   estado: EstadoCocina
-  items: { producto: string; cantidad: number; notas: string }[]
+  items: ItemCocina[]
   creada: string
   actualizada: string
 }
