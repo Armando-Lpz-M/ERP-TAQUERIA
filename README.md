@@ -174,7 +174,27 @@ cd ../taqueria_erp
 python manage.py collectstatic --noinput     # copia el build a staticfiles/
 ```
 
-Con `DEBUG=False`, Django sirve la aplicación completa (frontend y API) desde un solo servidor; usa un servidor WSGI como gunicorn detrás de HTTPS.
+Con `DEBUG=False`, Django sirve la aplicación completa (frontend y API) desde un solo servidor con gunicorn, detrás de HTTPS:
+
+```bash
+cd taqueria_erp
+python manage.py migrate --noinput
+gunicorn -c gunicorn.conf.py config_erp.wsgi   # solo Linux/macOS
+```
+
+El `Procfile` de la raíz hace lo mismo en plataformas compatibles (Render, Railway, Heroku): `release` aplica las migraciones y `web` arranca gunicorn. La configuración está en [`taqueria_erp/gunicorn.conf.py`](taqueria_erp/gunicorn.conf.py).
+
+Variables de entorno de producción (además de `SECRET_KEY` y `DATABASE_URL`):
+
+| Variable | Valor | Para qué |
+|---|---|---|
+| `DEBUG` | `False` | Activa HTTPS, HSTS y cookies seguras |
+| `ALLOWED_HOSTS` | `tu-dominio.com` | Dominios desde los que se sirve |
+| `BEHIND_PROXY` | `True` si la plataforma termina HTTPS | Evita redirecciones infinitas a HTTPS |
+| `FORWARDED_ALLOW_IPS` | `*` en Render/Railway | IPs del proxy en las que confía gunicorn |
+| `PORT`, `WEB_CONCURRENCY` | los pone la plataforma | Puerto y número de workers |
+
+No definas `SECURE_SSL_REDIRECT`, `SESSION_COOKIE_SECURE`, `CSRF_COOKIE_SECURE` ni `SECURE_HSTS_SECONDS` en producción: con `DEBUG=False` ya toman valores seguros.
 
 ### Pruebas
 

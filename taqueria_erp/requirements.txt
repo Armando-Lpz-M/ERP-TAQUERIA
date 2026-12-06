@@ -8,6 +8,7 @@ django-unfold==0.97.0
 Django==6.0.9
 djangorestframework==3.18.2
 djangorestframework_simplejwt==5.5.1
+gunicorn==27.0.1
 openpyxl>=3.1,<4
 pillow==13.0.0
 psycopg2-binary==2.9.12

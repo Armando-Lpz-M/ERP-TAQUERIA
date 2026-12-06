@@ -18,7 +18,7 @@ import {
 import { LoginPage } from '@/pages/login-page'
 import { NotFoundPage } from '@/pages/not-found-page'
 
-/** Pantallas ya migradas. Las demás muestran "Próximamente" hasta su paso. */
+/** Pantalla de cada módulo del menú. Un módulo nuevo sin pantalla muestra "Próximamente". */
 const PAGINAS: Record<string, ReactNode> = {
   '/': <DashboardPage />,
   '/ordenes': <LazyOrdenesPage />,

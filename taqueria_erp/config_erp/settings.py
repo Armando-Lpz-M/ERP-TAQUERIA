@@ -44,6 +44,11 @@ SECURE_CONTENT_TYPE_NOSNIFF = env.bool('SECURE_CONTENT_TYPE_NOSNIFF', default=Tr
 SECURE_REFERRER_POLICY = env('SECURE_REFERRER_POLICY', default='same-origin')
 X_FRAME_OPTIONS = 'DENY'
 
+# Detrás de un proxy que termina HTTPS (Render, Railway, nginx…) Django recibe HTTP; sin esto,
+# SECURE_SSL_REDIRECT redirige para siempre. Actívalo solo si el proxy fija X-Forwarded-Proto.
+if env.bool('BEHIND_PROXY', default=False):
+    SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
+
 
 # Application definition
 
